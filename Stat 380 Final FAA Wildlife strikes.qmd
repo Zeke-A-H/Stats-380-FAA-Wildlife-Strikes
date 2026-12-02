@@ -1,0 +1,17 @@
+---
+title: "Stat 380 Final FAA Wildlife strikes"
+author: "Ezekiel Hernandez, "
+
+format:
+  typst:
+    columns: 1
+---
+
+```{r}
+1 + 1
+```
+
+```{r}
+#| echo: false
+2 * 2
+```
