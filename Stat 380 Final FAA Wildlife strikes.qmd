@@ -8,10 +8,93 @@ format:
 ---
 
 ```{r}
-1 + 1
+library(tidyverse)
+library(readxl)
+library(broom)
+
+# Variables we want to retain
+keep_cols <- c(
+  "INDEX_NR", "INCIDENT_DATE",
+  "INCIDENT_YEAR", "INCIDENT_MONTH",
+  "STATE", "FAAREGION", "AIRPORT",
+  "TIME_OF_DAY", "PHASE_OF_FLIGHT",
+  "HEIGHT", "SPEED", "SPECIES", "SIZE",
+  "NUM_STRUCK", "INDICATED_DAMAGE",
+  "DAMAGE_LEVEL", "COST_REPAIRS_INFL_ADJ",
+  "AC_MASS"
+)
+
+# Read column names first
+headers <- names(read_excel("Public.xlsx", n_max = 0))
+
+# Skip unnecessary columns
+types <- ifelse(headers %in% keep_cols, "text", "skip")
+
+wildlife_raw <- read_excel(
+  "Public.xlsx",
+  col_types = types,
+  na = c("", "NA", "NULL")
+)
+
+dim(wildlife_raw)
+glimpse(wildlife_raw)
 ```
 
 ```{r}
+#| message: False
 #| echo: false
-2 * 2
+wildlife <- wildlife_raw %>%
+  rename_with(tolower) %>%
+  mutate(
+    across(where(is.character), str_squish),
+
+    incident_date = as.Date(incident_date),
+    incident_year = as.integer(incident_year),
+    incident_month = as.integer(incident_month),
+
+    height = as.numeric(height),
+    speed = as.numeric(speed),
+    indicated_damage = as.integer(indicated_damage),
+    cost_repairs_infl_adj = as.numeric(cost_repairs_infl_adj),
+
+    state = as.factor(state),
+    faaregion = as.factor(faaregion),
+    phase_of_flight = as.factor(phase_of_flight),
+    time_of_day = as.factor(time_of_day),
+    damage_level = as.factor(damage_level),
+    ac_mass = as.factor(ac_mass),
+    num_struck = as.factor(num_struck),
+
+    size = factor(
+      str_to_title(size),
+      levels = c("Small", "Medium", "Large")
+    )
+  )
 ```
+
+```{r}
+#| message: False
+#| echo: false
+wildlife <- wildlife %>%
+  filter(
+    between(incident_year, 2015, 2024),
+    state %in% c(state.abb, "DC")
+  ) %>%
+  distinct(index_nr, .keep_all = TRUE)
+
+dim(wildlife)
+```
+
+```{r}
+#| message: False
+#| echo: false
+wildlife <- wildlife %>%
+  filter(
+    between(incident_year, 2015, 2024),
+    state %in% c(state.abb, "DC")
+  ) %>%
+  distinct(index_nr, .keep_all = TRUE)
+
+dim(wildlife)
+```
+
