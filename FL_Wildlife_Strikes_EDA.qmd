@@ -1,0 +1,530 @@
+---
+title: "Exploratory Data Analysis: Commercial-Class Wildlife Strikes in Florida (2010–2026)"
+subtitle: "STAT 380 Final Project Check-In"
+author: "Rishi Lal"
+format:
+  typst:
+    columns: 1
+execute:
+  echo: true
+  warning: false
+  message: false
+---
+
+```{r}
+#| label: setup
+library(data.table)
+library(tidyverse)
+library(scales)
+library(knitr)
+
+theme_set(
+  theme_minimal(base_size = 10) +
+    theme(plot.title.position = "plot")
+)
+```
+
+# 1. Context and Scope: Why Focus on Florida Class-A Strikes (2010–2026)?
+
+The FAA Wildlife Strike Database records reported collisions between civil aircraft and wildlife across the United States and selected international flights involving U.S. carriers. Each row represents one reported wildlife strike incident, with details on time, airport, aircraft configuration, flight conditions, wildlife species, struck aircraft parts, and operational or financial consequences (damage, aircraft out-of-service hours, and repair costs).
+
+Rather than analyzing all `362,025` rows and `102` columns at once—which mixes tiny single-engine propeller planes with widebody jets, combines pre-electronic 1990s reporting with modern reporting, and loads large free-text columns into memory—we focus on a **hyperspecific, policy-relevant sub-population**:
+
+- **State (`STATE == "FL"`):** Florida sits along the Atlantic Flyway and combines dense year-round commercial traffic with coastal, wading, and migratory birds. Focusing on one state also eliminates the `49,315` national records missing a U.S. state (`AIRPORT_ID == "ZZZZ"`, mostly off-airport or foreign events).
+- **Aircraft Class (`AC_CLASS == "A"`):** Airplane class (`A`) isolates fixed-wing airplanes (commercial airliners, regional jets, and fixed-wing business/GA aircraft) rather than helicopters (`B`) or unclassified entries.
+- **Time Period (`INCIDENT_YEAR >= 2010`):** In the full database, annual reported strikes jumped dramatically after the late 2000s as electronic reporting (`FAA Form 5200-7-E`) became widespread, causing reported damage rates to drop artificially from ~14%–18% in the early 1990s to ~3%–4% recently. Starting in `2010` keeps us inside a consistent modern reporting era.
+
+# 2. Memory-Efficient Loading and Data Wrangling
+
+The raw `Public.xlsx` file (`~160 MB` compressed, `~1.41 GB` uncompressed worksheet XML) caused `readxl::read_excel()` to fail with `std::bad_alloc` on a 16 GB machine because `readxl` parses the entire worksheet XML into RAM. To solve this cleanly without altering `Public.xlsx`:
+
+1. We exported a read-only copy to UTF-8 CSV (`Public.csv`).
+2. We use `data.table::fread()` with `select = keep_cols` so R skips large unused text fields (`REMARKS`, `COMMENTS`, `REPORTED_NAME`) and loads only the `41` relevant variables.
+3. We treat empty strings `""` as `NA`, apply our three scope filters immediately, and deduplicate on `INDEX_NR`.
+
+```{r}
+#| label: load-and-wrangle
+csv_path <- "C:/Users/rishi/Desktop/STAT380/Final Project/Public.csv"
+
+keep_cols <- c(
+  "INDEX_NR", "INCIDENT_DATE", "INCIDENT_YEAR", "INCIDENT_MONTH",
+  "TIME_OF_DAY", "AIRPORT_ID", "AIRPORT", "STATE", "FAAREGION",
+  "OPERATOR", "AIRCRAFT", "AC_CLASS", "AC_MASS", "TYPE_ENG", "NUM_ENGS",
+  "PHASE_OF_FLIGHT", "HEIGHT", "SPEED", "DISTANCE", "SKY", "PRECIPITATION",
+  "AOS", "COST_REPAIRS_INFL_ADJ", "COST_OTHER_INFL_ADJ",
+  "INDICATED_DAMAGE", "DAMAGE_LEVEL",
+  "STR_ENG1", "STR_ENG2", "ING_ENG1", "ING_ENG2", "STR_WINDSHLD", "STR_RAD",
+  "EFFECT", "SPECIES", "SIZE", "NUM_STRUCK", "WARNED",
+  "REMAINS_COLLECTED", "REMAINS_SENT", "NR_INJURIES", "NR_FATALITIES"
+)
+
+df_raw_sel <- fread(
+  csv_path,
+  select = keep_cols,
+  na.strings = c("", "NA")
+) |>
+  as_tibble()
+
+# Track sample filtering funnel transparently
+funnel_tbl <- tibble(
+  Stage = c(
+    "1. Full dataset (Public.csv)",
+    "2. Filter STATE == 'FL'",
+    "3. Filter INCIDENT_YEAR >= 2010",
+    "4. Filter AC_CLASS == 'A'",
+    "5. Deduplicate INDEX_NR (Final Analytic Sample)"
+  ),
+  Rows = c(
+    nrow(df_raw_sel),
+    df_raw_sel |> dplyr::filter(STATE == "FL") |> nrow(),
+    df_raw_sel |> dplyr::filter(STATE == "FL", INCIDENT_YEAR >= 2010) |> nrow(),
+    df_raw_sel |> dplyr::filter(STATE == "FL", INCIDENT_YEAR >= 2010, AC_CLASS == "A") |> nrow(),
+    df_raw_sel |> dplyr::filter(STATE == "FL", INCIDENT_YEAR >= 2010, AC_CLASS == "A") |>
+      distinct(INDEX_NR) |> nrow()
+  )
+) |>
+  mutate(Pct_of_Raw = round(100 * Rows / Rows[1], 2))
+
+df_fl <- df_raw_sel |>
+  dplyr::filter(
+    STATE == "FL",
+    INCIDENT_YEAR >= 2010,
+    AC_CLASS == "A"
+  ) |>
+  distinct(INDEX_NR, .keep_all = TRUE) |>
+  mutate(
+    INCIDENT_DATE = as.Date(INCIDENT_DATE),
+    SIZE          = factor(SIZE, levels = c("Small", "Medium", "Large")),
+    DAMAGE_LEVEL  = factor(DAMAGE_LEVEL, levels = c("N", "M?", "M", "S", "D")),
+    NUM_STRUCK    = factor(NUM_STRUCK, levels = c("1", "2-10", "11-100", "More than 100")),
+    TIME_OF_DAY   = factor(TIME_OF_DAY, levels = c("Dawn", "Day", "Dusk", "Night")),
+    # Composite indicators and ordinal scores for correlation analysis
+    ANY_ENG_STRUCK = as.integer((STR_ENG1 == 1) | (STR_ENG2 == 1)),
+    ANY_ENG_ING    = as.integer((ING_ENG1 == 1) | (ING_ENG2 == 1)),
+    SIZE_ORD       = as.numeric(SIZE),
+    NUM_STRUCK_ORD = as.numeric(NUM_STRUCK),
+    DAMAGE_LABEL   = if_else(INDICATED_DAMAGE == 1, "Damaged", "No Damage")
+  )
+
+rm(df_raw_sel)
+```
+
+```{r}
+#| label: funnel-table
+kable(funnel_tbl, format.args = list(big.mark = ","),
+      col.names = c("Filtering Stage", "Rows Remaining", "% of Raw"),
+      caption = "Sample filtering funnel from the raw FAA database to the Florida Class-A (2010–2026) analytic dataset.")
+```
+
+Our final analytic dataset (`df_fl`) contains **`r format(nrow(df_fl), big.mark = ",")` incidents** spanning **`r min(df_fl$INCIDENT_DATE)`** to **`r max(df_fl$INCIDENT_DATE)`**, with **`r format(sum(df_fl$INDICATED_DAMAGE == 1), big.mark = ",")` damaging strikes (`r round(100 * mean(df_fl$INDICATED_DAMAGE == 1), 2)`%)**. Filtering down to `r funnel_tbl$Pct_of_Raw[5]`% of the raw rows keeps memory tiny while retaining over a thousand damaging events for modeling.
+
+### Missingness and Placeholder Audit
+
+Even after converting blank strings `""` to `NA`, some variables use text placeholders (such as `"UNKNOWN"` or `"Unknown"`) or have structural missingness. Checking both ensures we do not mistake placeholders for valid measurements.
+
+```{r}
+#| label: missingness-audit
+audit_vars <- c(
+  "INCIDENT_DATE", "TIME_OF_DAY", "AIRPORT_ID", "OPERATOR", "AIRCRAFT",
+  "PHASE_OF_FLIGHT", "HEIGHT", "SPEED", "DISTANCE", "SKY", "PRECIPITATION",
+  "AOS", "COST_REPAIRS_INFL_ADJ", "INDICATED_DAMAGE", "DAMAGE_LEVEL",
+  "SPECIES", "SIZE", "NUM_STRUCK", "WARNED"
+)
+
+audit_tbl <- tibble(
+  Variable    = audit_vars,
+  Type        = map_chr(df_fl[audit_vars], ~ class(.x)[1]),
+  N_Missing   = map_int(df_fl[audit_vars], ~ sum(is.na(.x))),
+  Pct_Missing = round(100 * N_Missing / nrow(df_fl), 1),
+  N_Unique    = map_int(df_fl[audit_vars], ~ n_distinct(.x, na.rm = TRUE))
+) |>
+  arrange(desc(Pct_Missing))
+
+kable(audit_tbl, format.args = list(big.mark = ","),
+      col.names = c("Variable", "R Type", "Missing (n)", "Missing (%)", "Unique Values"),
+      caption = "Missingness and uniqueness audit for key analytic variables in df_fl.")
+```
+
+```{r}
+#| label: placeholder-audit
+placeholder_tbl <- tibble(
+  Check = c(
+    "OPERATOR == 'UNKNOWN'",
+    "AIRCRAFT == 'UNKNOWN'",
+    "WARNED == 'Unknown'",
+    "SPECIES starts with 'Unknown bird'",
+    "HEIGHT == 0 (ground / runway level)"
+  ),
+  Count = c(
+    sum(df_fl$OPERATOR == "UNKNOWN", na.rm = TRUE),
+    sum(df_fl$AIRCRAFT == "UNKNOWN", na.rm = TRUE),
+    sum(df_fl$WARNED == "Unknown", na.rm = TRUE),
+    sum(str_starts(df_fl$SPECIES, "Unknown bird"), na.rm = TRUE),
+    sum(df_fl$HEIGHT == 0, na.rm = TRUE)
+  )
+) |>
+  mutate(Pct_of_Sample = round(100 * Count / nrow(df_fl), 1))
+
+kable(placeholder_tbl, format.args = list(big.mark = ","),
+      col.names = c("Check", "Count", "% of Sample"),
+      caption = "Counts of coded placeholder strings and ground-level zero heights in df_fl.")
+```
+
+Notice two crucial data realities from this audit:
+
+1. **Cost and downtime are heavily missing:** `COST_REPAIRS_INFL_ADJ` (`r audit_tbl$Pct_Missing[audit_tbl$Variable == "COST_REPAIRS_INFL_ADJ"]`% missing) and `AOS` (`r audit_tbl$Pct_Missing[audit_tbl$Variable == "AOS"]`% missing) are mostly recorded only when serious maintenance occurs, whereas `INDICATED_DAMAGE` is `0%` missing across all `r format(nrow(df_fl), big.mark = ",")` rows.
+2. **Flight kinematics have moderate missingness:** `SPEED` (`r audit_tbl$Pct_Missing[audit_tbl$Variable == "SPEED"]`% missing) and `HEIGHT` (`r audit_tbl$Pct_Missing[audit_tbl$Variable == "HEIGHT"]`% missing) are often absent when remains are discovered post-flight rather than witnessed in the cockpit.
+
+# 3. Main Research Questions
+
+Within Florida Class-A commercial aircraft strikes (`2010–2026`), our check-in analysis focuses on three concrete questions:
+
+1. **What distinguishes damaging strikes from harmless strikes?** How strongly do bird size (`SIZE`), multiple-bird strikes (`NUM_STRUCK`), engine strikes/ingestions (`ANY_ENG_STRUCK`, `ANY_ENG_ING`), aircraft mass (`AC_MASS`), airspeed (`SPEED`), altitude (`HEIGHT`), and flight phase (`PHASE_OF_FLIGHT`) relate to `INDICATED_DAMAGE`—and do different variables drive *whether damage occurs* versus *how expensive repairs are*?
+2. **Why is there a seasonal gap between strike frequency and strike severity?** Do monthly strike counts peak in late summer/early fall while damage rates peak in winter/spring—and does seasonal variation in bird size (`SIZE == "Large"`) explain it?
+3. **Do major Florida airports and flight phases differ meaningfully in damage risk?** Which Florida airports (`KMCO`, `KFLL`, `KMIA`, `KTPA`, etc.) and flight phases (`Climb`, `Approach`, `Descent`, `Landing Roll`, `Take-off Run`) show elevated damage rates, and how might reporting differences affect those comparisons?
+
+# 4. Summary Metrics and Stratified Tables
+
+## 4.1 Overall Numeric Summary Metrics
+
+Because aviation altitudes, distances, downtime, and repair costs are strongly right-skewed, reporting both **mean/SD** and **median/IQR/99th percentile** gives an honest picture of typical strikes versus extreme events.
+
+```{r}
+#| label: numeric-summary-table
+num_vars <- c("HEIGHT", "SPEED", "DISTANCE", "AOS",
+              "COST_REPAIRS_INFL_ADJ", "COST_OTHER_INFL_ADJ", "NR_INJURIES")
+
+var_labels <- c(
+  HEIGHT                = "Height (ft)",
+  SPEED                 = "Airspeed (knots)",
+  DISTANCE              = "Distance from Airport (nm)",
+  AOS                   = "Out of Service (hrs)",
+  COST_REPAIRS_INFL_ADJ = "Repair Cost, Infl. Adj. (USD)",
+  COST_OTHER_INFL_ADJ   = "Other Cost, Infl. Adj. (USD)",
+  NR_INJURIES           = "Human Injuries (count)"
+)
+
+summary_metrics <- df_fl |>
+  summarise(across(
+    all_of(num_vars),
+    list(
+      n      = ~ sum(!is.na(.x)),
+      mean   = ~ mean(.x, na.rm = TRUE),
+      sd     = ~ sd(.x, na.rm = TRUE),
+      median = ~ median(.x, na.rm = TRUE),
+      iqr    = ~ IQR(.x, na.rm = TRUE),
+      p99    = ~ quantile(.x, 0.99, na.rm = TRUE, names = FALSE),
+      max    = ~ max(.x, na.rm = TRUE)
+    ),
+    .names = "{.col}__{.fn}"
+  )) |>
+  pivot_longer(everything(), names_to = c("Variable", "Stat"), names_sep = "__") |>
+  pivot_wider(names_from = Stat, values_from = value) |>
+  mutate(
+    Variable = recode(Variable, !!!var_labels),
+    across(c(mean, sd, median, iqr, p99, max), ~ round(.x, 1))
+  )
+
+kable(summary_metrics, format.args = list(big.mark = ","),
+      col.names = c("Variable", "n", "Mean", "SD", "Median", "IQR", "99th Pct", "Max"),
+      caption = "Numeric summary metrics for Florida Class-A strikes (2010–2026).")
+```
+
+## 4.2 Stratified Comparison: Damaged vs. Non-Damaged Strikes
+
+Transposing the comparison table keeps every metric readable side-by-side between damaged strikes (`INDICATED_DAMAGE == 1`) and undamaged strikes (`0`).
+
+```{r}
+#| label: damage-stratified-table
+damage_compare_raw <- df_fl |>
+  group_by(DAMAGE_LABEL) |>
+  summarise(
+    `Strikes (n)`                = n(),
+    `Share of Sample (%)`        = round(100 * n() / nrow(df_fl), 1),
+    `Median Height (ft)`         = median(HEIGHT, na.rm = TRUE),
+    `Mean Height (ft)`           = round(mean(HEIGHT, na.rm = TRUE), 0),
+    `Median Speed (knots)`       = median(SPEED, na.rm = TRUE),
+    `Mean Speed (knots)`         = round(mean(SPEED, na.rm = TRUE), 1),
+    `Large Bird Share (% known)` = round(100 * mean(SIZE == "Large", na.rm = TRUE), 1),
+    `Multi-Bird Strike (%)`      = round(100 * mean(NUM_STRUCK != "1", na.rm = TRUE), 1),
+    `Engine Struck (%)`          = round(100 * mean(ANY_ENG_STRUCK == 1, na.rm = TRUE), 1),
+    `Engine Ingestion (%)`       = round(100 * mean(ANY_ENG_ING == 1, na.rm = TRUE), 1),
+    `Night Strike (% known)`     = round(100 * mean(TIME_OF_DAY == "Night", na.rm = TRUE), 1),
+    .groups = "drop"
+  )
+
+damage_compare_tbl <- damage_compare_raw |>
+  pivot_longer(-DAMAGE_LABEL, names_to = "Metric", values_to = "Value") |>
+  pivot_wider(names_from = DAMAGE_LABEL, values_from = Value) |>
+  select(Metric, Damaged, `No Damage`)
+
+kable(damage_compare_tbl, format.args = list(big.mark = ","),
+      caption = "Comparison of operational and wildlife characteristics by damage status.")
+```
+
+Look closely at what actually separates damaged from undamaged strikes in Florida:
+
+- **Bird size and engine involvement show huge gaps:** `57.0%` of damaged strikes involve a `Large` bird (versus only `7.9%` of undamaged strikes), and engine strikes (`21.6%` vs. `7.0%`) and engine ingestions (`8.8%` vs. `2.0%`) are more than **3× to 4× higher** among damaged events.
+- **Altitude is much higher for damaged strikes:** Median height is `700 ft` (mean `1,220 ft`) for damaged strikes versus `0 ft` (mean `556 ft`) for undamaged strikes.
+- **Two surprising non-differences:** Median `SPEED` (`135.5` vs. `139.0` knots) and multi-bird strikes (`10.3%` vs. `10.8%`) are virtually flat across groups—and night strikes are actually *less* common among damaged events (`15.5%` vs. `25.4%`). As the species and correlation tables show below, this reflects large daytime birds (such as turkey vultures) hitting smaller, slower aircraft (`AC_MASS`) versus flocks of tiny swallows hitting airliners without causing damage.
+
+## 4.3 Top Florida Airports, Species, and Flight Phases
+
+```{r}
+#| label: airport-species-phase-tables
+top_airports_tbl <- df_fl |>
+  group_by(AIRPORT_ID, AIRPORT) |>
+  summarise(
+    Strikes    = n(),
+    Damaged    = sum(INDICATED_DAMAGE == 1),
+    Damage_Pct = round(100 * mean(INDICATED_DAMAGE == 1), 2),
+    Pct_Large  = round(100 * mean(SIZE == "Large", na.rm = TRUE), 1),
+    .groups = "drop"
+  ) |>
+  arrange(desc(Strikes)) |>
+  slice_head(n = 10) |>
+  mutate(AIRPORT = str_trunc(str_to_title(AIRPORT), 32))
+
+kable(top_airports_tbl, format.args = list(big.mark = ","),
+      col.names = c("Code", "Airport", "Strikes", "Damaged", "Dmg %", "Large %"),
+      caption = "Top 10 Florida airports by reported Class-A wildlife strikes (2010–2026).")
+
+top_species_tbl <- df_fl |>
+  group_by(SPECIES, SIZE) |>
+  summarise(
+    Strikes    = n(),
+    Damaged    = sum(INDICATED_DAMAGE == 1),
+    Damage_Pct = round(100 * mean(INDICATED_DAMAGE == 1), 2),
+    .groups = "drop"
+  ) |>
+  arrange(desc(Strikes)) |>
+  slice_head(n = 12)
+
+kable(top_species_tbl, format.args = list(big.mark = ","),
+      col.names = c("Species", "Size", "Strikes", "Damaged", "Dmg %"),
+      caption = "Top 12 reported species in Florida Class-A strikes (2010–2026).")
+
+phase_tbl <- df_fl |>
+  group_by(PHASE_OF_FLIGHT) |>
+  summarise(
+    Strikes    = n(),
+    Damaged    = sum(INDICATED_DAMAGE == 1),
+    Damage_Pct = round(100 * mean(INDICATED_DAMAGE == 1), 2),
+    Med_Speed  = median(SPEED, na.rm = TRUE),
+    Med_Height = median(HEIGHT, na.rm = TRUE),
+    .groups = "drop"
+  ) |>
+  arrange(desc(Strikes))
+
+kable(phase_tbl, format.args = list(big.mark = ","),
+      col.names = c("Phase of Flight", "Strikes", "Damaged", "Dmg %", "Med Speed", "Med Height"),
+      caption = "Strike frequency and damage rate across phases of flight.")
+```
+
+```{r}
+#| label: size-damage-crosstab
+size_dmg_ct <- df_fl |>
+  count(SIZE, DAMAGE_LEVEL) |>
+  pivot_wider(names_from = DAMAGE_LEVEL, values_from = n, values_fill = 0)
+
+kable(size_dmg_ct, format.args = list(big.mark = ","),
+      caption = "Cross-tabulation of Bird Size vs. FAA Damage Level (N = None, M? = Undetermined, M = Minor, S = Substantial, D = Destroyed).")
+```
+
+# 5. Histograms and Exploratory Visualizations
+
+## 5.1 Histograms of Speed, Altitude, and Repair Costs
+
+We inspect three continuous numeric variables with distinct distributional shapes:
+
+- **`SPEED`** clusters around typical takeoff and approach airspeeds (`120–160` knots), so a standard linear histogram with `binwidth = 10` works naturally.
+- **`HEIGHT`** has `5,704` strikes right at `0` feet (on the runway) plus a long airborne tail up to `25,000` feet. Plotting `HEIGHT > 0` on a `log10` axis makes the airborne altitude spread readable while separately noting ground strikes.
+- **`COST_REPAIRS_INFL_ADJ`** spans orders of magnitude (from hundreds of dollars to `\$8.3M`), so a `log10` dollar scale is essential.
+
+```{r}
+#| label: fig-speed-hist
+#| fig-width: 7
+#| fig-height: 4.3
+#| fig-cap: "Histogram of indicated airspeed (knots) split by whether the strike caused damage."
+df_fl |>
+  dplyr::filter(!is.na(SPEED)) |>
+  ggplot(aes(x = SPEED, fill = DAMAGE_LABEL)) +
+  geom_histogram(binwidth = 10, color = "white", alpha = 0.85, position = "identity") +
+  facet_wrap(~ DAMAGE_LABEL, scales = "free_y", ncol = 1) +
+  scale_fill_manual(values = c("Damaged" = "firebrick", "No Damage" = "steelblue")) +
+  scale_y_continuous(labels = label_comma()) +
+  labs(
+    title = "Aircraft Airspeed at Strike (Florida Class-A, 2010–2026)",
+    subtitle = "Separate y-axes show broad speed spread for damaged strikes vs. tight 120–150 kt peak for undamaged strikes",
+    x = "Indicated Airspeed (knots)",
+    y = "Number of Strikes"
+  ) +
+  theme(legend.position = "none")
+```
+
+```{r}
+#| label: fig-height-hist
+#| fig-width: 7
+#| fig-height: 4.3
+#| fig-cap: "Histogram of airborne strike altitude (HEIGHT > 0) on a log10 scale."
+n_ground <- sum(df_fl$HEIGHT == 0, na.rm = TRUE)
+n_air    <- sum(df_fl$HEIGHT > 0, na.rm = TRUE)
+
+df_fl |>
+  dplyr::filter(!is.na(HEIGHT), HEIGHT > 0) |>
+  ggplot(aes(x = HEIGHT, fill = DAMAGE_LABEL)) +
+  geom_histogram(bins = 30, color = "white", alpha = 0.85) +
+  facet_wrap(~ DAMAGE_LABEL, scales = "free_y", ncol = 1) +
+  scale_x_log10(breaks = c(1, 10, 50, 200, 1000, 5000, 25000), labels = label_comma()) +
+  scale_y_continuous(labels = label_comma()) +
+  scale_fill_manual(values = c("Damaged" = "firebrick", "No Damage" = "darkorange")) +
+  labs(
+    title = "Airborne Strike Altitude (HEIGHT > 0, Log10 Scale)",
+    subtitle = paste0("Excludes ", format(n_ground, big.mark = ","),
+                      " ground-level (0 ft) strikes; shows ", format(n_air, big.mark = ","), " airborne strikes"),
+    x = "Height Above Ground (feet, log10 scale)",
+    y = "Number of Strikes"
+  ) +
+  theme(legend.position = "none")
+```
+
+```{r}
+#| label: fig-cost-hist
+#| fig-width: 7
+#| fig-height: 3.8
+#| fig-cap: "Histogram of inflation-adjusted repair costs (among strikes with reported repair cost > 0)."
+n_cost <- sum(!is.na(df_fl$COST_REPAIRS_INFL_ADJ) & df_fl$COST_REPAIRS_INFL_ADJ > 0)
+
+df_fl |>
+  dplyr::filter(!is.na(COST_REPAIRS_INFL_ADJ), COST_REPAIRS_INFL_ADJ > 0) |>
+  ggplot(aes(x = COST_REPAIRS_INFL_ADJ)) +
+  geom_histogram(bins = 28, fill = "firebrick", color = "white", alpha = 0.9) +
+  scale_x_log10(labels = label_dollar()) +
+  labs(
+    title = "Inflation-Adjusted Repair Costs (Log10 Scale)",
+    subtitle = paste0("Reported for n = ", format(n_cost, big.mark = ","),
+                      " Florida Class-A strikes (2010–2026); centered around ~$12.5k median with multi-million tail"),
+    x = "Inflation-Adjusted Repair Cost (USD, log10 scale)",
+    y = "Number of Strikes"
+  )
+```
+
+## 5.2 Seasonality Paradox: Monthly Strike Volume vs. Damage Rate
+
+To test Question 2 directly, we compare total monthly strike counts, the monthly damage rate (`%`), and the monthly share of `Large` birds (among strikes with known `SIZE`).
+
+```{r}
+#| label: fig-seasonality-paradox
+#| fig-width: 7
+#| fig-height: 5.5
+#| fig-cap: "Monthly strike counts, damage rates, and large-bird share across the calendar year."
+season_tbl <- df_fl |>
+  group_by(INCIDENT_MONTH) |>
+  summarise(
+    `1. Total Strikes`              = n(),
+    `2. Damage Rate (%)`            = 100 * mean(INDICATED_DAMAGE == 1),
+    `3. Large-Bird Share (% Known)` = 100 * mean(SIZE == "Large", na.rm = TRUE),
+    .groups = "drop"
+  )
+
+season_tbl |>
+  pivot_longer(-INCIDENT_MONTH, names_to = "Metric", values_to = "Value") |>
+  ggplot(aes(x = factor(INCIDENT_MONTH), y = Value, fill = Metric)) +
+  geom_col(show.legend = FALSE) +
+  facet_wrap(~ Metric, scales = "free_y", ncol = 1) +
+  scale_fill_manual(values = c("steelblue", "firebrick", "darkgreen")) +
+  labs(
+    title = "Seasonality Paradox in Florida Class-A Strikes (2010–2026)",
+    subtitle = "Strike counts surge in Aug–Oct, while damage rate and large-bird share peak in Nov–Mar",
+    x = "Incident Month (1 = Jan, 12 = Dec)",
+    y = NULL
+  )
+```
+
+This three-panel comparison makes the explanation clear: **late summer/early fall strikes are overwhelmingly small birds** (such as barn swallows), driving total counts above `2,000/month` in August (`2,337`) and September (`2,019`) while keeping damage rates under `5%`. In **winter and early spring (Nov–Mar)**, total strikes drop to `697–967/month`, but the share of `Large` birds jumps to `20.6%–26.7%`—pushing damage rates to **`11.8%–15.4%`**.
+
+## 5.3 Correlations and Correlation Heatmap
+
+Because `HEIGHT`, `DISTANCE`, `AOS`, and `COST_REPAIRS_INFL_ADJ` are strongly skewed—and `SIZE_ORD` (`1–3`) and `NUM_STRUCK_ORD` (`1–4`) are ordered categories—**Spearman rank correlation** is more appropriate than Pearson correlation alone. Computing both lets us spot monotonic relationships without letting extreme outliers distort the matrix.
+
+```{r}
+#| label: correlation-tables
+corr_df <- df_fl |>
+  select(
+    INDICATED_DAMAGE, HEIGHT, SPEED, DISTANCE, AOS,
+    COST_REPAIRS_INFL_ADJ, SIZE_ORD, NUM_STRUCK_ORD,
+    ANY_ENG_STRUCK, ANY_ENG_ING, AC_MASS, NUM_ENGS
+  )
+
+cor_spearman <- cor(corr_df, use = "pairwise.complete.obs", method = "spearman")
+cor_pearson  <- cor(corr_df, use = "pairwise.complete.obs", method = "pearson")
+
+cor_with_dmg <- tibble(
+  Variable   = colnames(cor_spearman),
+  Spearman_r = round(cor_spearman[, "INDICATED_DAMAGE"], 3),
+  Pearson_r  = round(cor_pearson[, "INDICATED_DAMAGE"], 3)
+) |>
+  dplyr::filter(Variable != "INDICATED_DAMAGE") |>
+  arrange(desc(abs(Spearman_r)))
+
+kable(cor_with_dmg,
+      col.names = c("Variable", "Spearman r", "Pearson r"),
+      caption = "Spearman and Pearson correlations with INDICATED_DAMAGE (pairwise complete observations).")
+```
+
+```{r}
+#| label: fig-corr-heatmap
+#| fig-width: 7.5
+#| fig-height: 5.8
+#| fig-cap: "Spearman rank correlation heatmap across numeric and binary strike characteristics."
+pretty_names <- c(
+  INDICATED_DAMAGE      = "Damaged (0/1)",
+  HEIGHT                = "Height",
+  SPEED                 = "Speed",
+  DISTANCE              = "Distance",
+  AOS                   = "Out of Service",
+  COST_REPAIRS_INFL_ADJ = "Repair Cost",
+  SIZE_ORD              = "Bird Size (1-3)",
+  NUM_STRUCK_ORD        = "Num Struck (1-4)",
+  ANY_ENG_STRUCK        = "Engine Struck",
+  ANY_ENG_ING           = "Engine Ingest",
+  AC_MASS               = "Aircraft Mass",
+  NUM_ENGS              = "Num Engines"
+)
+
+cor_spearman_labeled <- cor_spearman
+rownames(cor_spearman_labeled) <- pretty_names[rownames(cor_spearman)]
+colnames(cor_spearman_labeled) <- pretty_names[colnames(cor_spearman)]
+
+cor_long <- as.data.frame(as.table(cor_spearman_labeled)) |>
+  rename(Var1 = Var1, Var2 = Var2, r = Freq)
+
+ggplot(cor_long, aes(x = Var1, y = Var2, fill = r)) +
+  geom_tile(color = "white") +
+  geom_text(aes(label = sprintf("%.2f", r)), size = 2.3) +
+  scale_fill_gradient2(low = "steelblue", mid = "white", high = "firebrick",
+                       midpoint = 0, limits = c(-1, 1)) +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1)) +
+  labs(
+    title = "Spearman Correlation Matrix (Florida Class-A, 2010–2026)",
+    x = NULL, y = NULL, fill = "Spearman r"
+  )
+```
+
+Notice three key nuances revealed by the correlation matrix:
+
+- **Strongest predictors of *whether* damage occurs (`INDICATED_DAMAGE`):** Bird size (`SIZE_ORD`, $r_s = 0.433$), `DISTANCE` ($r_s = 0.218$) and `HEIGHT` ($r_s = 0.212$), `AC_MASS` ($r_s = -0.212$, meaning lighter planes have higher damage probability), and engine strike/ingestion (`ANY_ENG_STRUCK` $r_s = 0.145$; `ANY_ENG_ING` $r_s = 0.116$). (`AOS` has $r_s = 0.663$, which reflects downtime as an *outcome* of damage rather than a pre-strike cause.)
+- **Different predictors drive *repair cost size* (`COST_REPAIRS_INFL_ADJ`):** Within the `252` incidents reporting repair costs, `COST_REPAIRS_INFL_ADJ` has tiny correlation with `INDICATED_DAMAGE` ($r_s = 0.080$, since nearly all cost-reporting events are already damaged), **but correlates strongly with `SPEED` ($r_s = 0.536$), `AC_MASS` ($r_s = 0.505$), `NUM_ENGS` ($r_s = 0.435$), and `ANY_ENG_STRUCK` ($r_s = 0.329$)**. In short: lighter aircraft are easier to damage, while fast, heavy commercial jets produce the largest repair bills once damaged.
+- **Expected physical collinearity:** `HEIGHT` and `DISTANCE` ($r_s = 0.846$), `AC_MASS` and `NUM_ENGS` ($r_s = 0.695$), and `HEIGHT` and `SPEED` ($r_s = 0.558$) move together closely, which will guide predictor selection in regression models.
+
+# 6. Check-In Takeaways and Open Questions for Feedback
+
+### Summary of Early Findings
+- Scoping to **Florida Class-A strikes (`2010–2026`)** gives a clean, fast-loading sample of **`r format(nrow(df_fl), big.mark = ",")` incidents** (`r format(sum(df_fl$INDICATED_DAMAGE == 1), big.mark = ",")` damaging, `r round(100 * mean(df_fl$INDICATED_DAMAGE == 1), 2)`%).
+- Bird size (`SIZE` — `Large` at `43.1%` vs. `Small` at `2.51%`), engine strikes/ingestions, altitude (`HEIGHT`), aircraft mass (`AC_MASS`), and flight phase (`Descent` `17.07%`, `Climb` `14.81%`, `Approach` `10.42%` vs. `Landing Roll` `3.02%`) separate damaging from non-damaging strikes—while `SPEED` and `AC_MASS` drive repair cost magnitude when repairs are needed.
+- Monthly strike counts and monthly damage rates move in **opposite directions** across the calendar year, aligning closely with seasonal shifts in the share of `Large` birds.
+
+### Open Questions for Class / Instructor Feedback
+1. **Handling missingness in `SPEED` (`55.6%` missing) and `HEIGHT` (`20.4%` missing):** Since kinematics are often missing for strikes discovered post-flight (not missing at random), should we bin altitude/speed with an explicit `"Missing"` level, compare complete-case logistic regression against a missing-indicator model, or include tree-based models?
+2. **Defining the binary damage outcome (`"M?"` cases):** In the FAA dataset, `DAMAGE_LEVEL == "M?"` (undetermined/suspected minor damage) is coded as `INDICATED_DAMAGE == 1` (`r sum(df_fl$DAMAGE_LEVEL == "M?", na.rm = TRUE)` of `r format(sum(df_fl$INDICATED_DAMAGE == 1), big.mark = ",")` damaged cases in our sample). Should our primary models keep `INDICATED_DAMAGE` as provided or evaluate confirmed damage (`M`, `S`, `D`) as a stricter sensitivity check?
+3. **Exposure denominator:** Orlando (`KMCO`, `2,790` strikes) reports more than twice as many strikes as Miami (`KMIA`, `1,278`) or Fort Lauderdale (`KFLL`, `1,310`), reflecting both traffic volume and reporting practices. Is framing conclusions conditional on *reported strikes* sufficient for STAT 380, or should we consider airport fixed effects / external operations counts?
