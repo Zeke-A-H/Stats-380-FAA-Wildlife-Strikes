@@ -24,7 +24,9 @@ theme_set(
 )
 ```
 
-# 1. Context and Scope: Why Focus on Florida Class-A Strikes (2010–2026)?
+# 1. Introduction
+
+## 1.1 Context and Scope: Why Focus on Florida Class-A Strikes (2010–2026)?
 
 The FAA Wildlife Strike Database records reported collisions between civil aircraft and wildlife across the United States and selected international flights involving U.S. carriers. Each row represents one reported wildlife strike incident, with details on time, airport, aircraft configuration, flight conditions, wildlife species, struck aircraft parts, and operational or financial consequences (damage, aircraft out-of-service hours, and repair costs).
 
@@ -33,6 +35,14 @@ Rather than analyzing all `362,025` rows and `102` columns at once—which mixes
 - **State (`STATE == "FL"`):** Florida sits along the Atlantic Flyway and combines dense year-round commercial traffic with coastal, wading, and migratory birds. Focusing on one state also eliminates the `49,315` national records missing a U.S. state (`AIRPORT_ID == "ZZZZ"`, mostly off-airport or foreign events).
 - **Aircraft Class (`AC_CLASS == "A"`):** Airplane class (`A`) isolates fixed-wing airplanes (commercial airliners, regional jets, and fixed-wing business/GA aircraft) rather than helicopters (`B`) or unclassified entries.
 - **Time Period (`INCIDENT_YEAR >= 2010`):** In the full database, annual reported strikes jumped dramatically after the late 2000s as electronic reporting (`FAA Form 5200-7-E`) became widespread, causing reported damage rates to drop artificially from \~14%–18% in the early 1990s to \~3%–4% recently. Starting in `2010` keeps us inside a consistent modern reporting era.
+
+## 1.2 Main Research Questions
+
+Within Florida Class-A commercial aircraft strikes (`2010–2026`), our check-in analysis focuses on three concrete questions:
+
+1.  **What distinguishes damaging strikes from harmless strikes?** How strongly do bird size (`SIZE`), multiple-bird strikes (`NUM_STRUCK`), engine strikes/ingestions (`ANY_ENG_STRUCK`, `ANY_ENG_ING`), aircraft mass (`AC_MASS`), airspeed (`SPEED`), altitude (`HEIGHT`), and flight phase (`PHASE_OF_FLIGHT`) relate to `INDICATED_DAMAGE`—and do different variables drive *whether damage occurs* versus *how expensive repairs are*?
+2.  **Why is there a seasonal gap between strike frequency and strike severity?** Do monthly strike counts peak in late summer/early fall while damage rates peak in winter/spring—and does seasonal variation in bird size (`SIZE == "Large"`) explain it?
+3.  **Do major Florida airports and flight phases differ meaningfully in damage risk?** Which Florida airports (`KMCO`, `KFLL`, `KMIA`, `KTPA`, etc.) and flight phases (`Climb`, `Approach`, `Descent`, `Landing Roll`, `Take-off Run`) show elevated damage rates, and how might reporting differences affect those comparisons?
 
 # 2. Memory-Efficient Loading and Data Wrangling
 
@@ -174,14 +184,6 @@ Notice two crucial data realities from this audit:
 
 1.  **Cost and downtime are heavily missing:** `COST_REPAIRS_INFL_ADJ` (`r audit_tbl$Pct_Missing[audit_tbl$Variable == "COST_REPAIRS_INFL_ADJ"]`% missing) and `AOS` (`r audit_tbl$Pct_Missing[audit_tbl$Variable == "AOS"]`% missing) are mostly recorded only when serious maintenance occurs, whereas `INDICATED_DAMAGE` is `0%` missing across all `r format(nrow(df_fl), big.mark = ",")` rows.
 2.  **Flight kinematics have moderate missingness:** `SPEED` (`r audit_tbl$Pct_Missing[audit_tbl$Variable == "SPEED"]`% missing) and `HEIGHT` (`r audit_tbl$Pct_Missing[audit_tbl$Variable == "HEIGHT"]`% missing) are often absent when remains are discovered post-flight rather than witnessed in the cockpit.
-
-# 3. Main Research Questions
-
-Within Florida Class-A commercial aircraft strikes (`2010–2026`), our check-in analysis focuses on three concrete questions:
-
-1.  **What distinguishes damaging strikes from harmless strikes?** How strongly do bird size (`SIZE`), multiple-bird strikes (`NUM_STRUCK`), engine strikes/ingestions (`ANY_ENG_STRUCK`, `ANY_ENG_ING`), aircraft mass (`AC_MASS`), airspeed (`SPEED`), altitude (`HEIGHT`), and flight phase (`PHASE_OF_FLIGHT`) relate to `INDICATED_DAMAGE`—and do different variables drive *whether damage occurs* versus *how expensive repairs are*?
-2.  **Why is there a seasonal gap between strike frequency and strike severity?** Do monthly strike counts peak in late summer/early fall while damage rates peak in winter/spring—and does seasonal variation in bird size (`SIZE == "Large"`) explain it?
-3.  **Do major Florida airports and flight phases differ meaningfully in damage risk?** Which Florida airports (`KMCO`, `KFLL`, `KMIA`, `KTPA`, etc.) and flight phases (`Climb`, `Approach`, `Descent`, `Landing Roll`, `Take-off Run`) show elevated damage rates, and how might reporting differences affect those comparisons?
 
 # 4. Summary Metrics and Stratified Tables
 
@@ -517,16 +519,85 @@ Notice three key nuances revealed by the correlation matrix:
 - **Different predictors drive *repair cost size* (`COST_REPAIRS_INFL_ADJ`):** Within the `252` incidents reporting repair costs, `COST_REPAIRS_INFL_ADJ` has tiny correlation with `INDICATED_DAMAGE` ($r_s = 0.080$, since nearly all cost-reporting events are already damaged), **but correlates strongly with `SPEED` (**$r_s = 0.536$), `AC_MASS` ($r_s = 0.505$), `NUM_ENGS` ($r_s = 0.435$), and `ANY_ENG_STRUCK` ($r_s = 0.329$). In short: lighter aircraft are easier to damage, while fast, heavy commercial jets produce the largest repair bills once damaged.
 - **Expected physical collinearity:** `HEIGHT` and `DISTANCE` ($r_s = 0.846$), `AC_MASS` and `NUM_ENGS` ($r_s = 0.695$), and `HEIGHT` and `SPEED` ($r_s = 0.558$) move together closely, which will guide predictor selection in regression models.
 
-# 6. Check-In Takeaways and Open Questions for Feedback
+# 6. Models to Predict and Inference
 
-### Summary of Early Findings
+## 6.1 Factors Associated with Aircraft Damage
 
-- Scoping to **Florida Class-A strikes (`2010–2026`)** gives a clean, fast-loading sample of **`r format(nrow(df_fl), big.mark = ",")` incidents** (`r format(sum(df_fl$INDICATED_DAMAGE == 1), big.mark = ",")` damaging, `r round(100 * mean(df_fl$INDICATED_DAMAGE == 1), 2)`%).
-- Bird size (`SIZE` — `Large` at `43.1%` vs. `Small` at `2.51%`), engine strikes/ingestions, altitude (`HEIGHT`), aircraft mass (`AC_MASS`), and flight phase (`Descent` `17.07%`, `Climb` `14.81%`, `Approach` `10.42%` vs. `Landing Roll` `3.02%`) separate damaging from non-damaging strikes—while `SPEED` and `AC_MASS` drive repair cost magnitude when repairs are needed.
-- Monthly strike counts and monthly damage rates move in **opposite directions** across the calendar year, aligning closely with seasonal shifts in the share of `Large` birds.
+```{r}
+#| label: logistic-damage-model
+#| include: false
 
-### Open Questions for Class / Instructor Feedback
+df_model <- df_fl |>
+  mutate(
+    SIZE = factor(SIZE, ordered = FALSE),
+    NUM_STRUCK = factor(NUM_STRUCK),
+    AC_MASS = factor(AC_MASS),
+    PHASE_OF_FLIGHT = factor(PHASE_OF_FLIGHT),
+    INCIDENT_MONTH = factor(INCIDENT_MONTH)
+  ) |>
+  dplyr::filter(
+    !is.na(INDICATED_DAMAGE),
+    !is.na(SIZE),
+    !is.na(NUM_STRUCK),
+    !is.na(AC_MASS),
+    !is.na(PHASE_OF_FLIGHT),
+    !is.na(ANY_ENG_STRUCK),
+    !is.na(ANY_ENG_ING),
+    !is.na(INCIDENT_MONTH)
+  ) |>
+  droplevels()
 
-1.  **Handling missingness in `SPEED` (`55.6%` missing) and `HEIGHT` (`20.4%` missing):** Since kinematics are often missing for strikes discovered post-flight (not missing at random), should we bin altitude/speed with an explicit `"Missing"` level, compare complete-case logistic regression against a missing-indicator model, or include tree-based models?
-2.  **Defining the binary damage outcome (`"M?"` cases):** In the FAA dataset, `DAMAGE_LEVEL == "M?"` (undetermined/suspected minor damage) is coded as `INDICATED_DAMAGE == 1` (`r sum(df_fl$DAMAGE_LEVEL == "M?", na.rm = TRUE)` of `r format(sum(df_fl$INDICATED_DAMAGE == 1), big.mark = ",")` damaged cases in our sample). Should our primary models keep `INDICATED_DAMAGE` as provided or evaluate confirmed damage (`M`, `S`, `D`) as a stricter sensitivity check?
-3.  **Exposure denominator:** Orlando (`KMCO`, `2,790` strikes) reports more than twice as many strikes as Miami (`KMIA`, `1,278`) or Fort Lauderdale (`KFLL`, `1,310`), reflecting both traffic volume and reporting practices. Is framing conclusions conditional on *reported strikes* sufficient for STAT 380, or should we consider airport fixed effects / external operations counts?
+mod_damage <- glm(
+  INDICATED_DAMAGE ~ SIZE + NUM_STRUCK +
+    AC_MASS + PHASE_OF_FLIGHT +
+    ANY_ENG_STRUCK + ANY_ENG_ING,
+  family = binomial(link = "logit"),
+  data = df_model
+)
+```
+
+```{r}
+#| label: tbl-logistic-damage
+#| tbl-cap: "Estimated odds ratios and 95% confidence intervals for factors associated with indicated aircraft damage."
+
+damage_coef <- coef(summary(mod_damage))
+
+damage_or_tbl <- tibble(
+  Variable = rownames(damage_coef),
+  Estimate = damage_coef[, 1],
+  SE = damage_coef[, 2],
+  Odds_Ratio = exp(Estimate),
+  Lower_CI = exp(Estimate - 1.96 * SE),
+  Upper_CI = exp(Estimate + 1.96 * SE),
+  P_Value = damage_coef[, 4]
+) |>
+  dplyr::filter(Variable != "(Intercept)")
+
+kable(
+  damage_or_tbl,
+  digits = 3,
+  col.names = c(
+    "Variable", "Estimate", "SE",
+    "Odds Ratio", "Lower 95%", "Upper 95%",
+    "p-value"
+  )
+)
+```
+
+## 6.2 Seasonal Differences in Damage Probability
+
+## 6.3 Differences Across Airports and Flight Phases
+
+## 6.4 Modeling Repair Cost Magnitude
+
+## 6.5 Model Diagnostics and Sensitivity Analysis
+
+# 7. Conclusion
+
+## 7.1 Overall Findings
+
+## 7.2 Limitations
+
+## 7.3 Final Remarks
+
+# 8. References
