@@ -523,6 +523,10 @@ Notice three key nuances revealed by the correlation matrix:
 
 ## 6.1 Factors Associated with Aircraft Damage
 
+As we have previously explored, there are many different factors well isolated that seemingly have an effect on the incident damage. To investigate these associations simultaneously, we fit a binary logistic regression model using `INDICATED_DAMAGE` as the response variable.
+
+Bird size, number of birds struck, aircraft mass, engine involvement, and phase of flight are included as explanatory variables based on the relationships that we have previously obsereved. However due to the substantial missingness in `SPEED` and `HEIGHT`, these variables are initially excluded and evaluated separately through a sensitivity analysis.
+
 ```{r}
 #| label: logistic-damage-model
 #| include: false
@@ -583,6 +587,55 @@ kable(
   )
 )
 ```
+
+```{r}
+#| label: fig-damage-odds-ratios
+#| fig-width: 7
+#| fig-height: 6
+#| fig-cap: "Estimated odds ratios and 95% confidence intervals from binary logistic regression. Arrival is omitted from the visualization due to its unstable confidence interval."
+
+damage_or_tbl |>
+  dplyr::filter(
+    Variable != "PHASE_OF_FLIGHTArrival",
+    is.finite(Lower_CI),
+    is.finite(Upper_CI),
+    Lower_CI > 0
+  ) |>
+  ggplot(aes(
+    x = Odds_Ratio,
+    y = reorder(Variable, Odds_Ratio)
+  )) +
+  geom_vline(
+    xintercept = 1,
+    linetype = "dashed",
+    color = "gray50"
+  ) +
+  geom_errorbar(
+    aes(xmin = Lower_CI, xmax = Upper_CI),
+    width = 0.2,
+    color = "firebrick",
+    orientation = "y"
+  ) +
+  geom_point(color = "firebrick", size = 2.5) +
+  scale_x_log10() +
+  labs(
+    title = "Factors Associated with Aircraft Damage",
+    subtitle = "Adjusted odds ratios from binary logistic regression",
+    x = "Odds Ratio (log10 scale)",
+    y = NULL
+  )
+```
+
+In this we have both displayed the table that showcases the different estimate values, and have further displayed a chart showcasing the estimate and higher and lower bounds of most values. Here are some of the points of interest found:
+
+- **Phase of Flight (`PHASE_OF_FLIGHT`):** The results for the different phases of flight can be divided into three categories based on their statistical significance, direction of association, and reliability.
+  - **Unreliable or Inconclusive Estimates:** Arrival and Parked exhibited substantial uncertainty, with standard errors of 222.999 and 1.230, respectively. Departure and Local also exhibited relatively wide confidence intervals of \[0.304, 1.461\] and \[0.460, 1.991\], respectively, and were not statistically significant. The extreme uncertainty associated with Arrival may be attributed to sparse observations or separation within the dataset, although further investigation would be required to confirm this.
+
+  - **Higher Odds of Damage:** Climb and Descent both exhibited statistically significant positive associations with aircraft damage. Climb was associated with 30.1% higher odds of damage (p = 0.011), while Descent was associated with 200.6% higher odds of damage (p = 0.001). However, Descent exhibited greater uncertainty in its estimate.
+
+  - **Lower Odds of Damage:** Landing Roll, Take-off Run, and Taxi all exhibited statistically significant negative associations with aircraft damage. Landing Roll and Take-off Run were associated with 76.1% and 53.3% lower odds of damage, respectively (p \< 0.001 for both). Taxi exhibited the largest reduction, with 94.3% lower odds of damage (p = 0.005), although its estimate exhibited greater uncertainty.
+- **Bird Size (`SIZE`):** Bird size showed a strong positive association with aircraft damage. Compared to small birds, medium-sized birds were associated with approximately 5.9 times the odds of damage, while large birds were associated with approximately 24.3 times the odds of damage. Both associations were statistically significant (p \< 0.001), with confidence intervals of \[4.758, 7.297\] and \[19.974, 29.635\], respectively. This supports the relationships previously observed in the exploratory analysis, even after accounting for the other explanatory variables.
+- **Aircraft Mass (`AC_MASS`):** Higher aircraft mass categories generally exhibited a negative association with aircraft damage. Compared to aircraft in mass category 1, aircraft in categories 3 and 4 were associated with 35.9% and 72.3% lower odds of damage, respectively. Both associations were statistically significant, with p-values of 0.003 and less than 0.001, respectively. However, aircraft mass categories 2 and 5 did not exhibit statistically significant associations. These findings suggest that heavier aircraft may generally be less susceptible to damage from wildlife strikes after accounting for the other explanatory variables.
 
 ## 6.2 Seasonal Differences in Damage Probability
 
