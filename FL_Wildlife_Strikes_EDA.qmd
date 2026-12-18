@@ -843,6 +843,224 @@ In this we can clearly see a pattern between the models. When accounting for bir
 
 ## 6.3 Differences Across Airports and Flight Phases
 
+As previously seen, the proportion of damaging wildlife strikes varies across major Florida airports and phases of flight. However, these differences may be partially attributed to variation in wildlife and aircraft characteristics rather than the airports themselves.
+
+To investigate these differences, three binary logistic regression models are fitted using observations from the ten Florida airports with the highest number of reported wildlife strikes. The models progressively incorporate bird size, aircraft mass, phase of flight, and airport to determine whether airport level differences remain after accounting for these explanatory variables.
+
+```{r}
+#| label: airport-models
+#| include: false
+
+# Restrict data to the top 10 airports
+df_airport <- df_model |>
+  dplyr::filter(
+    AIRPORT_ID %in% top_airports_tbl$AIRPORT_ID,
+    !is.na(AIRPORT_ID),
+    AIRPORT_ID != "ZZZZ"
+  ) |>
+  mutate(
+    AIRPORT_ID = factor(AIRPORT_ID)
+  ) |>
+  droplevels()
+
+# Model 1: Bird size and aircraft mass
+mod_airport1 <- glm(
+  INDICATED_DAMAGE ~ SIZE + AC_MASS,
+  family = binomial(link = "logit"),
+  data = df_airport
+)
+
+# Model 2: Include phase of flight
+mod_airport2 <- update(
+  mod_airport1,
+  . ~ . + PHASE_OF_FLIGHT
+)
+
+# Model 3: Include airport
+mod_airport3 <- update(
+  mod_airport2,
+  . ~ . + AIRPORT_ID
+)
+```
+
+```{r}
+#| label: tbl-airport-model-comparison
+#| tbl-cap: "Comparison of nested logistic regression models for airport-level differences in aircraft damage."
+
+airport_anova <- anova(
+  mod_airport1,
+  mod_airport2,
+  mod_airport3,
+  test = "Chisq"
+)
+
+airport_comparison <- tibble(
+  Model = c(
+    "Bird Size + Aircraft Mass",
+    "Adding Flight Phase",
+    "Adding Airport"
+  ),
+  Residual_DF = airport_anova$`Resid. Df`,
+  Residual_Deviance = airport_anova$`Resid. Dev`,
+  Change_Deviance = airport_anova$Deviance,
+  P_Value = format.pval(
+    airport_anova$`Pr(>Chi)`,
+    digits = 3,
+    eps = 0.001,
+    na.form = "—"
+  ),
+  AIC = c(
+    AIC(mod_airport1),
+    AIC(mod_airport2),
+    AIC(mod_airport3)
+  )
+)
+
+knitr::kable(
+  airport_comparison,
+  digits = 3,
+  col.names = c(
+    "Model",
+    "Residual DF",
+    "Residual Deviance",
+    "Change in Deviance",
+    "p-value",
+    "AIC"
+  )
+)
+```
+
+When looking into the different values being gradually added there are some things that can be taken not immedietly. Adding in Phase_Of_Flight a reduction in residual deviance of 4.07%, while the adding in Airport after resulted in an additional reduction of 0.96%. Although both additions significantly improved model fit, Phase_Of_Flight contributed a considerably larger improvement. The statistical significance of airport (p = 0.00165) suggests that differences in damage probability remain across airports even after accounting for bird size, aircraft mass, and phase of flight.
+
+```{r}
+#| label: airport-observed
+#| include: false
+
+airport_observed <- df_airport |>
+  group_by(AIRPORT_ID) |>
+  summarise(
+    Strikes = n(),
+    Damaged = sum(INDICATED_DAMAGE == 1),
+    Observed = mean(INDICATED_DAMAGE),
+    .groups = "drop"
+  )
+
+```
+
+```{r}
+#| label: airport-adjusted
+#| include: false
+
+airport_levels <- levels(df_airport$AIRPORT_ID)
+
+airport_adjusted <- purrr::map_dfr(
+  airport_levels,
+  function(a) {
+
+    new_data <- df_airport
+
+    new_data$AIRPORT_ID <- factor(
+      rep(a, nrow(new_data)),
+      levels = airport_levels
+    )
+
+    predicted <- predict(
+      mod_airport3,
+      newdata = new_data,
+      type = "response"
+    )
+
+    tibble(
+      AIRPORT_ID = a,
+      Adjusted = mean(predicted)
+    )
+  }
+)
+
+airport_predictions <- airport_observed |>
+  mutate(AIRPORT_ID = as.character(AIRPORT_ID)) |>
+  left_join(
+    airport_adjusted,
+    by = "AIRPORT_ID"
+  ) |>
+  mutate(
+    Difference = 100 * (Adjusted - Observed)
+  ) |>
+  arrange(desc(Adjusted))
+```
+
+```{r}
+#| label: fig-airport-damage-probabilities
+#| fig-cap: "Observed and adjusted probabilities of aircraft damage across major Florida airports."
+#| fig-width: 7
+#| fig-height: 4.5
+
+ggplot(
+  airport_predictions,
+  aes(y = reorder(AIRPORT_ID, Adjusted))
+) +
+  geom_segment(
+    aes(
+      x = Observed,
+      xend = Adjusted,
+      yend = reorder(AIRPORT_ID, Adjusted)
+    ),
+    color = "gray60",
+    linewidth = 0.8
+  ) +
+  geom_point(
+    aes(x = Observed, color = "Observed"),
+    size = 3
+  ) +
+  geom_point(
+    aes(x = Adjusted, color = "Adjusted"),
+    size = 3
+  ) +
+  scale_color_manual(
+    values = c(
+      "Observed" = "steelblue",
+      "Adjusted" = "firebrick"
+    )
+  ) +
+  scale_x_continuous(
+    labels = scales::label_percent(accuracy = 1)
+  ) +
+  labs(
+    title = "Aircraft Damage Across Florida Airports",
+    subtitle = "Accounting for bird size, aircraft mass, and flight phase",
+    x = "Probability of Damage",
+    y = "Airport",
+    color = "Probability"
+  ) +
+  theme(legend.position = "bottom")
+```
+
+```{r}
+#| label: tbl-airport-predictions
+#| tbl-cap: "Observed and adjusted aircraft damage probabilities by airport."
+
+airport_predictions |>
+  mutate(
+    Observed = scales::percent(
+      Observed, accuracy = 0.01
+    ),
+    Adjusted = scales::percent(
+      Adjusted, accuracy = 0.01
+    )
+  ) |>
+  knitr::kable(
+    digits = 2,
+    col.names = c(
+      "Airport",
+      "Strikes",
+      "Damaged",
+      "Observed Probability",
+      "Adjusted Probability",
+      "Difference (pp)"
+    )
+  )
+```
+
 ## 6.4 Modeling Repair Cost Magnitude
 
 ## 6.5 Model Diagnostics and Sensitivity Analysis
