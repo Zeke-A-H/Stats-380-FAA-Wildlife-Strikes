@@ -1628,8 +1628,28 @@ When we look into resticting the analysis to only confirmed damage there was a r
 
 ## 7.1 Overall Findings
 
+The overall analysis in this have identified several meaningful relationships between wildlife strike characteristics and aircraft damage within Florida from 2010 to 2026.
+
+- **Factor Associated with Aircraft Damage and Repair Costs:** Overall bird size and engine involvement within strikes from wildlife showed very strong associations with both damage occurence and the repair cost needed. Aircraft mass on the other hand showcased opposing relationships with on average the heavier the aircraft the lower odds of having damage but if damaged the expected costs would be higher. Airspeed also was positively associated with both outcomes.
+
+- **Seasonal Difference in Aircraft Damage:** Bird size was also found to be an important explanatory vraiable when examining the season diffference in aircraft damage as the contributed substantially in the model fit.
+
+- **Differences Across Airports and Flight Phases:** Both the airport and the phase of flight were found to have heacy associations with aircraft damage. When accounting for the differences in other explanatory varaiables, a reduction in the range of damage probabilities across aiirrports was found to be approximately 15.47% although statistically significant airport level difference remained.
+
 ## 7.2 Limitations
 
-## 7.3 Final Remarks
+Within this analysis several limitations have also been identified.
+
+- **Reporting Bias and Exposure:** The FAA Wildlife Strike Database relies on reported incidents, and the differences in reporting practices across the different airports may influence the observed distribution of strikes. Along with this the absence of aircraft traffic volume prevents the estimation of strike risk relative to the amount of aircrafts in operation.
+
+- **Missing Data:** As stated previously there is a substantial missingness in airspeed, altitude, and repair costs which resticted the number of observations available for certain trypes of analyses. The addition of airspeed and altitude redcued the log regression models sample from 10230 to 5423 observations while the repair cost model consisted of only 195.
+
+- **Sparse Catagories and Seperation:** Certain catagories, in paricular Arrival and Strikes involving more than 100 birds, contained no damaging obsercations, which resulted in unstable log regression estimates and a lot of uncertainty.
+
+- **Repair Cost Model Specification:** The Gamma regression residual plot exhibited curvature, and several of the observations were identified as being influential across the data. This meant the estimated repair cost relationship may be sensitive to the model specification and individual observations
+
+- **Definition of Aircraft Damage:** When restriced to the analysis of condirmed damage the analysis produced relatively consistent estimates for most of the examined variables. However, there is substantial reverreversal in the estimates in association of the engine ingestion which demonstrates sensitivity to damage class and sample selection
+
+- **Generalizability and Causality:** This analysis is restricted to only the reported Class-A aircraft wildlide strike within Florida from 2010 to 2026. This meant the findings can not be generalized to other geographical regions, aircraft classes, or reporting periods. In addition the observational nature of the data prevents casual conclusions from being established.
 
 # 8. References
