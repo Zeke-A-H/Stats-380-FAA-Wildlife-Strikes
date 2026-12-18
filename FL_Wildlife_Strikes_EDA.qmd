@@ -639,6 +639,208 @@ In this we have both displayed the table that showcases the different estimate v
 
 ## 6.2 Seasonal Differences in Damage Probability
 
+As previously seen in out earlier analysis's, the months with the highest frequency of wildlife strikes do not necessarily correspond to those with the highest proportion of damaging strikes. Given the strong association between bird size and aircraft damage identified in Section 6.1, we investigate whether seasonal variation can help explain this difference.
+
+To examine this relationship, three binary logistic regression models are fitted. The first considers only the month of the incident, the second incorporates bird size, and the third additionally accounts for aircraft mass and phase of flight. By comparing model fit and monthly predicted probabilities of damage, we evaluate how these explanatory variables account for the observed seasonal variation.
+
+```{r}
+#| label: seasonal-models
+#| include: false
+
+mod_season1 <- glm(
+  INDICATED_DAMAGE ~ INCIDENT_MONTH,
+  family = binomial(link = "logit"),
+  data = df_model
+)
+
+mod_season2 <- update(
+  mod_season1, . ~ . + SIZE
+)
+
+mod_season3 <- update(
+  mod_season2, . ~ . + AC_MASS + PHASE_OF_FLIGHT
+)
+```
+
+```{r}
+#| label: tbl-season-model-comparison
+#| tbl-cap: "Comparison of nested logistic regression models for seasonal aircraft damage."
+
+season_anova <- anova(
+  mod_season1,
+  mod_season2,
+  mod_season3,
+  test = "Chisq"
+)
+
+season_comparison <- tibble(
+  Model = c(
+    "Month",
+    "Month + Bird Size",
+    "Month + Bird Size + Aircraft Mass + Flight Phase"
+  ),
+  Residual_DF = season_anova$`Resid. Df`,
+  Residual_Deviance = season_anova$`Resid. Dev`,
+  Change_Deviance = season_anova$Deviance,
+  P_Value = format.pval(
+    season_anova$`Pr(>Chi)`,
+    digits = 3,
+    eps = 0.001,
+    na.form = "—"
+  ),
+  AIC = c(
+    AIC(mod_season1),
+    AIC(mod_season2),
+    AIC(mod_season3)
+  )
+)
+
+knitr::kable(
+  season_comparison,
+  digits = 3,
+  col.names = c(
+    "Model",
+    "Residual DF",
+    "Residual Deviance",
+    "Change in Deviance",
+    "p-value",
+    "AIC"
+  )
+)
+
+```
+
+The inclusion of bird size resulted in reduction in residual deviance going down by 23.67%, while the subsequent inclusion of aircraft mass and phase of flight produced an additional reduction going down by another 7.47%. Both additions significantly improved model fit (p \< 0.001), with bird size contributing the largest improvement. This is consistent with the findings of Section 6.1 regarding the strong association between bird size and aircraft damage.
+
+However, improvements in model fit alone do not establish whether these variables explain seasonal differences in damage. Therefore, we compare the monthly predicted probabilities of damage across the three models.
+
+```{r}
+#| label: seasonal-predictions
+#| include: false
+
+month_levels <- levels(df_model$INCIDENT_MONTH)
+
+monthly_predictions <- function(model, model_name) {
+
+  purrr::map_dfr(month_levels, function(m) {
+
+    new_data <- df_model
+
+    new_data$INCIDENT_MONTH <- factor(
+      rep(m, nrow(new_data)),
+      levels = month_levels
+    )
+
+    predicted <- predict(
+      model,
+      newdata = new_data,
+      type = "response"
+    )
+
+    tibble(
+      Month = as.integer(m),
+      Probability = mean(predicted),
+      Model = model_name
+    )
+  })
+}
+
+season_predictions <- bind_rows(
+  monthly_predictions(mod_season1, "Month Only"),
+  monthly_predictions(mod_season2, "Adjusted for Bird Size"),
+  monthly_predictions(mod_season3, "Fully Adjusted")
+)
+
+season_predictions <- season_predictions |>
+  mutate(
+    Model = factor(
+      Model,
+      levels = c(
+        "Month Only",
+        "Adjusted for Bird Size",
+        "Fully Adjusted"
+      )
+    )
+  )
+```
+
+```{r}
+#| label: fig-seasonal-damage-probability
+#| fig-cap: "Monthly predicted probabilities of aircraft damage across three nested logistic regression models."
+#| fig-width: 8
+#| fig-height: 4.5
+
+ggplot(
+  season_predictions,
+  aes(
+    x = Month,
+    y = Probability,
+    color = Model,
+    group = Model
+  )
+) +
+  geom_line(linewidth = 0.9) +
+  geom_point(size = 2) +
+  scale_x_continuous(
+    breaks = 1:12,
+    labels = month.abb
+  ) +
+  scale_y_continuous(
+    labels = scales::label_percent(accuracy = 1)
+  ) +
+  labs(
+    title = "Seasonal Variation in Aircraft Damage",
+    subtitle = "Comparison of unadjusted and adjusted probabilities",
+    x = "Month",
+    y = "Predicted Probability of Damage",
+    color = "Model"
+  ) +
+  theme(
+    legend.position = "bottom"
+  )
+```
+
+```{r}
+#| label: tbl-seasonal-variation
+#| tbl-cap: "Comparison of seasonal variation in predicted damage probabilities."
+
+season_variation <- season_predictions |>
+  group_by(Model) |>
+  summarise(
+    Highest_Month = month.abb[Month[which.max(Probability)]],
+    Highest_Probability = max(Probability),
+    Lowest_Month = month.abb[Month[which.min(Probability)]],
+    Lowest_Probability = min(Probability),
+    Difference = 100 * (
+      Highest_Probability - Lowest_Probability
+    ),
+    .groups = "drop"
+  ) |>
+  mutate(
+    Highest_Probability = scales::percent(
+      Highest_Probability, accuracy = 0.01
+    ),
+    Lowest_Probability = scales::percent(
+      Lowest_Probability, accuracy = 0.01
+    )
+  )
+
+knitr::kable(
+  season_variation,
+  digits = 2,
+  col.names = c(
+    "Model",
+    "Highest Month",
+    "Highest Probability",
+    "Lowest Month",
+    "Lowest Probability",
+    "Difference (Percentage Points)"
+  )
+)
+```
+
+In this we can clearly see a pattern between the models. When accounting for bird size, the variation in predicted damage probabilities across months decreased, suggesting that seasonal differences in bird size can partly explain the discrepancy between strike frequency and damage severity. The additional inclusion of aircraft mass and phase of flight further supports the idea that there is differences in the characteristics of reported strikes. These findings suggest that the seasonal variation in aircraft damage is associated with changes in the composition of wildlife strikes rather than being directly connected to the frequency. However, these associations do not establish a causal relationship between seasons and large birds.
+
 ## 6.3 Differences Across Airports and Flight Phases
 
 ## 6.4 Modeling Repair Cost Magnitude
